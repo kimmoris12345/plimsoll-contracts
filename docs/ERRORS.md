@@ -138,13 +138,12 @@ registered reporter updating their own entry.
 
 ### 8 `ReporterBanned`
 
-- **Raised by:** `set_reporter(reporter, role, name)`, `batch_register(reporters)`.
-- **Cause:** `reporter` (or one entry in the batch) is on the ban list. A ban
-  is permanent: `ban_reporter` records it and there is no call that removes
-  it.
+- **Raised by:** `set_reporter(reporter, role, name)`.
+- **Cause:** `reporter` is on the ban list. A ban is permanent:
+  `ban_reporter` records it and there is no call that removes it.
 - **Remedy:** Nobody can register that address again. Use a different
   address, and check `is_banned(reporter)` before asking an admin to register
-  one. A batch with one banned entry writes none of its entries.
+  one.
 
 ## LedgerError
 

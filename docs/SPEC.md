@@ -240,9 +240,7 @@ A banned reporter is blocked from every registration path for good: there is
 no `unban`. `ban_reporter` records `Banned(Address)` and, when the address is
 registered, removes the registration exactly as `revoke` does (entry, metadata,
 display name and stake, with the same events). `set_reporter` refuses a banned
-address with `ReporterBanned` after the name check; `batch_register` refuses
-if any entry names a banned address, and because it validates every entry
-before writing, no entry in that batch is applied. Banning an address that was
+address with `ReporterBanned` after the name check. Banning an address that was
 never registered is allowed and idempotent, so an admin can block a known bad
 actor before it tries to join. `is_banned` is a public view; a ban entry
 follows the persistent TTL policy, so it is restored rather than forgotten if

@@ -24,6 +24,8 @@ enum DataKey {
     Stake(Address),
     PendingUpgrade,
     DisplayName(Address),
+    /// A permanent block on registering this address again.
+    Banned(Address),
 }
 
 #[contracterror]
@@ -37,6 +39,7 @@ pub enum RegistryError {
     InvalidMetadata = 5,
     InvalidStakeAmount = 6,
     InsufficientStake = 7,
+    ReporterBanned = 8,
 }
 
 #[contractevent]
@@ -61,6 +64,13 @@ pub struct ReporterMetadataUpdated {
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterRevoked {
+    #[topic]
+    pub reporter: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterBanned {
     #[topic]
     pub reporter: Address,
 }
@@ -133,6 +143,50 @@ fn require_registered(env: &Env, reporter: &Address) {
     }
 }
 
+/// Whether `reporter` is on the permanent ban list. Reading an existing entry
+/// extends its TTL like `get_reporter`.
+fn banned(env: &Env, reporter: &Address) -> bool {
+    let key = DataKey::Banned(reporter.clone());
+    let banned = env.storage().persistent().get::<_, bool>(&key);
+    if banned.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    banned.unwrap_or(false)
+}
+
+/// Remove a registered reporter's entries, publishing the same events
+/// `revoke` does. The caller does the auth and the existence check.
+fn remove_registered(env: &Env, reporter: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::Reporter(reporter.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::Metadata(reporter.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::DisplayName(reporter.clone()));
+    let stake_key = DataKey::Stake(reporter.clone());
+    if let Some(old_stake) = env.storage().persistent().get::<_, i128>(&stake_key) {
+        env.storage().persistent().remove(&stake_key);
+        if old_stake > 0 {
+            StakeChanged {
+                reporter: reporter.clone(),
+                old_stake,
+                new_stake: 0,
+            }
+            .publish(env);
+        }
+    }
+    bump_instance(env);
+    ReporterRevoked {
+        reporter: reporter.clone(),
+    }
+    .publish(env);
+}
+
 fn read_stake(env: &Env, reporter: &Address) -> i128 {
     let key = DataKey::Stake(reporter.clone());
     let stake = env.storage().persistent().get::<_, i128>(&key);
@@ -180,6 +234,9 @@ impl ReporterRegistry {
         if name.is_empty() || name.len() > MAX_NAME_LEN {
             panic_with_error!(&env, RegistryError::InvalidName);
         }
+        if banned(&env, &reporter) {
+            panic_with_error!(&env, RegistryError::ReporterBanned);
+        }
         let key = DataKey::Reporter(reporter.clone());
         let added_at = env
             .storage()
@@ -208,29 +265,34 @@ impl ReporterRegistry {
     pub fn revoke(env: Env, reporter: Address) {
         admin(&env).require_auth();
         require_registered(&env, &reporter);
-        env.storage()
+        remove_registered(&env, &reporter);
+    }
+
+    /// Permanently block `reporter` from registering again. Admin-gated. When
+    /// the address is registered it is removed first, exactly as `revoke`
+    /// would; banning an unregistered address just records the block. There
+    /// is no unban: the entry can only ever be read back with `is_banned`.
+    pub fn ban_reporter(env: Env, reporter: Address) {
+        admin(&env).require_auth();
+        if env
+            .storage()
             .persistent()
-            .remove(&DataKey::Reporter(reporter.clone()));
-        env.storage()
-            .persistent()
-            .remove(&DataKey::Metadata(reporter.clone()));
-        env.storage()
-            .persistent()
-            .remove(&DataKey::DisplayName(reporter.clone()));
-        let stake_key = DataKey::Stake(reporter.clone());
-        if let Some(old_stake) = env.storage().persistent().get::<_, i128>(&stake_key) {
-            env.storage().persistent().remove(&stake_key);
-            if old_stake > 0 {
-                StakeChanged {
-                    reporter: reporter.clone(),
-                    old_stake,
-                    new_stake: 0,
-                }
-                .publish(&env);
-            }
+            .has(&DataKey::Reporter(reporter.clone()))
+        {
+            remove_registered(&env, &reporter);
         }
+        let key = DataKey::Banned(reporter.clone());
+        env.storage().persistent().set(&key, &true);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
         bump_instance(&env);
-        ReporterRevoked { reporter }.publish(&env);
+        ReporterBanned { reporter }.publish(&env);
+    }
+
+    /// Whether `reporter` is on the permanent ban list.
+    pub fn is_banned(env: Env, reporter: Address) -> bool {
+        banned(&env, &reporter)
     }
 
     /// Top up a registered reporter's tracked stake by `amount`.
