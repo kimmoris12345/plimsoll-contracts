@@ -2822,3 +2822,159 @@ fn set_asset_tag_emits_the_sac_and_tag() {
         AssetTag::Stablecoin
     );
 }
+
+// ---- coverage hook (#252) -------------------------------------------------
+
+#[contract]
+pub struct TestCoverageHook;
+
+#[contractimpl]
+impl TestCoverageHook {
+    pub fn coverage_changed(env: Env, asset: Address) {
+        let count: u32 = env.storage().instance().get(&0u32).unwrap_or(0);
+        env.storage().instance().set(&0u32, &(count + 1));
+        env.storage().instance().set(&1u32, &asset);
+    }
+
+    pub fn calls(env: Env) -> u32 {
+        env.storage().instance().get(&0u32).unwrap_or(0)
+    }
+
+    pub fn last_asset(env: Env) -> Address {
+        env.storage()
+            .instance()
+            .get(&1u32)
+            .expect("the hook was never notified")
+    }
+}
+
+#[contract]
+pub struct FailingCoverageHook;
+
+#[contractimpl]
+impl FailingCoverageHook {
+    pub fn coverage_changed(_env: Env, _asset: Address) {
+        panic!("hook failure");
+    }
+}
+
+fn hook(f: &Fixture) -> (Address, TestCoverageHookClient<'static>) {
+    let id = f.env.register(TestCoverageHook, ());
+    let client = TestCoverageHookClient::new(&f.env, &id);
+    (id, client)
+}
+
+#[test]
+fn coverage_hook_is_none_until_set() {
+    let f = listed();
+    assert_eq!(f.ledger.coverage_hook(), None);
+}
+
+#[test]
+fn set_coverage_hook_stores_replaces_and_clears() {
+    let f = listed();
+    let first = Address::generate(&f.env);
+    let second = Address::generate(&f.env);
+
+    f.ledger.set_coverage_hook(&Some(first.clone()));
+    assert_eq!(f.ledger.coverage_hook(), Some(first));
+
+    f.ledger.set_coverage_hook(&Some(second.clone()));
+    assert_eq!(f.ledger.coverage_hook(), Some(second));
+
+    f.ledger.set_coverage_hook(&None);
+    assert_eq!(f.ledger.coverage_hook(), None);
+}
+
+#[test]
+fn set_coverage_hook_emits_the_new_value() {
+    let f = listed();
+    let hook_id = Address::generate(&f.env);
+    f.ledger.set_coverage_hook(&Some(hook_id.clone()));
+
+    let (topics, data) = last_ledger_event(&f);
+    assert_eq!(
+        Symbol::try_from_val(&f.env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&f.env, "coverage_hook_set")
+    );
+    assert_eq!(
+        Option::<Address>::try_from_val(&f.env, &data.get(Symbol::new(&f.env, "hook")).unwrap())
+            .unwrap(),
+        Some(hook_id)
+    );
+
+    // Clearing the hook publishes no `hook` key at all: `None` encodes as
+    // void, which the data map omits.
+    f.ledger.set_coverage_hook(&None);
+    let (_, data) = last_ledger_event(&f);
+    assert!(data.get(Symbol::new(&f.env, "hook")).is_none());
+}
+
+#[test]
+fn set_coverage_hook_requires_the_admin() {
+    let f = listed();
+    let stranger = Address::generate(&f.env);
+    let hook_id = Address::generate(&f.env);
+    authorise_only(
+        &f,
+        &[(
+            &stranger,
+            "set_coverage_hook",
+            (Some(hook_id),).into_val(&f.env),
+        )],
+    );
+    assert_eq!(
+        f.ledger
+            .try_set_coverage_hook(&Some(Address::generate(&f.env))),
+        Err(Ok(auth_failure()))
+    );
+}
+
+#[test]
+fn post_supply_notifies_the_hook() {
+    let f = listed();
+    let (id, hook) = hook(&f);
+    f.ledger.set_coverage_hook(&Some(id));
+    assert_eq!(hook.calls(), 0);
+
+    supply(&f, 100 * UNIT);
+
+    assert_eq!(hook.calls(), 1);
+    assert_eq!(hook.last_asset(), f.sac);
+}
+
+#[test]
+fn post_reserve_notifies_the_hook() {
+    let f = listed();
+    let (id, hook) = hook(&f);
+    f.ledger.set_coverage_hook(&Some(id));
+
+    post(&f, &f.auditor, UNIT, T0 - 10);
+
+    assert_eq!(hook.calls(), 1);
+    assert_eq!(hook.last_asset(), f.sac);
+}
+
+#[test]
+fn retract_reserve_notifies_the_hook() {
+    let f = listed();
+    let (id, hook) = hook(&f);
+    post(&f, &f.auditor, UNIT, T0 - 10);
+    f.ledger.set_coverage_hook(&Some(id));
+
+    f.ledger.retract_reserve(&f.auditor, &f.sac);
+
+    assert_eq!(hook.calls(), 1);
+    assert_eq!(hook.last_asset(), f.sac);
+}
+
+#[test]
+fn a_failing_hook_does_not_block_a_post() {
+    let f = listed();
+    let failing = f.env.register(FailingCoverageHook, ());
+    f.ledger.set_coverage_hook(&Some(failing));
+
+    supply(&f, 100 * UNIT);
+
+    assert_eq!(f.ledger.get_supply(&f.sac).unwrap().amount, 100 * UNIT);
+}

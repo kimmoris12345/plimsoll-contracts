@@ -23,6 +23,22 @@
       }
     },
     {
+      "name": "coverage_hook_set",
+      "topics": [
+        "coverage_hook_set"
+      ],
+      "data": {
+        "hook": "<account>"
+      }
+    },
+    {
+      "name": "coverage_hook_set",
+      "topics": [
+        "coverage_hook_set"
+      ],
+      "data": {}
+    },
+    {
       "name": "supply_posted",
       "topics": [
         "supply_posted",

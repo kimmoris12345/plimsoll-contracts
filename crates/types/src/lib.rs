@@ -259,6 +259,16 @@ pub trait SupplyTokenInterface {
     fn total_supply(env: Env) -> i128;
 }
 
+/// The subset of a coverage hook contract that coverage-ledger calls.
+///
+/// The ledger notifies the registered hook after every write that can change
+/// an asset's coverage. The call is best effort: a hook that fails or traps
+/// is ignored, so it can never block a post.
+#[contractclient(name = "CoverageHookClient")]
+pub trait CoverageHookInterface {
+    fn coverage_changed(env: Env, asset: Address);
+}
+
 /// The subset of coverage-ledger that consumers call.
 #[contractclient(name = "CoverageLedgerClient")]
 pub trait CoverageLedgerInterface {

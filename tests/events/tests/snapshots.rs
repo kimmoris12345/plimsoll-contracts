@@ -289,6 +289,12 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
         .set_asset_tag(&f.sac, &plimsoll_types::AssetTag::Stablecoin);
     events.extend(take(&f.env, &f.ledger_id));
 
+    let hook = Address::generate(&f.env);
+    f.ledger.set_coverage_hook(&Some(hook));
+    events.extend(take(&f.env, &f.ledger_id));
+    f.ledger.set_coverage_hook(&None);
+    events.extend(take(&f.env, &f.ledger_id));
+
     let sequence = f.env.ledger().sequence();
     f.ledger.post_supply(
         &f.poster,
@@ -368,6 +374,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     for expected in [
         "asset_listed",
         "asset_tagged",
+        "coverage_hook_set",
         "supply_posted",
         "reserve_posted",
         "native_supply_enabled",
