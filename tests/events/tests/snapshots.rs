@@ -419,9 +419,11 @@ fn covered_vault_event_schema_matches_the_snapshot() {
         &soroban_sdk::String::from_str(&f.env, "https://issuer.example/reserves.pdf"),
     );
 
+    let vault_admin = Address::generate(&f.env);
     let vault_id = f.env.register(
         CoveredVault,
         (
+            vault_admin.clone(),
             f.ledger_id.clone(),
             f.sac.clone(),
             10_000u32,
@@ -431,9 +433,13 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     );
     let vault = CoveredVaultClient::new(&f.env, &vault_id);
     let user = Address::generate(&f.env);
+    let treasury = Address::generate(&f.env);
     soroban_sdk::token::StellarAssetClient::new(&f.env, &f.sac).mint(&user, &(100 * UNIT));
 
     let mut events: std::vec::Vec<EventRecord> = std::vec::Vec::new();
+
+    vault.set_fee(&250, &treasury);
+    events.extend(take(&f.env, &vault_id));
 
     vault.deposit(&user, &(40 * UNIT));
     events.extend(take(&f.env, &vault_id));
@@ -442,7 +448,7 @@ fn covered_vault_event_schema_matches_the_snapshot() {
     events.extend(take(&f.env, &vault_id));
 
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
-    for expected in ["deposited", "withdrawn"] {
+    for expected in ["fee_set", "fee_charged", "deposited", "withdrawn"] {
         assert!(
             names.contains(&expected),
             "the harness did not emit {expected}; events: {names:?}"

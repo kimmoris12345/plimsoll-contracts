@@ -2,6 +2,16 @@
   "contract": "covered-vault",
   "events": [
     {
+      "name": "fee_set",
+      "topics": [
+        "fee_set",
+        "<account>"
+      ],
+      "data": {
+        "fee_bps": 250
+      }
+    },
+    {
       "name": "deposited",
       "topics": [
         "deposited",
@@ -9,6 +19,18 @@
       ],
       "data": {
         "amount": 400000000
+      }
+    },
+    {
+      "name": "fee_charged",
+      "topics": [
+        "fee_charged",
+        "<account>",
+        "<account>"
+      ],
+      "data": {
+        "fee": 10000000,
+        "net": 390000000
       }
     },
     {

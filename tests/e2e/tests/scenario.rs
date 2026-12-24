@@ -98,6 +98,7 @@ fn deposit_gated_on_fresh_coverage_and_withdraw_never_blocked() {
     let vault_id = env.register(
         vault::WASM,
         (
+            admin.clone(),
             ledger_id.clone(),
             sac.clone(),
             MIN_BPS,

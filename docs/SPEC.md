@@ -625,8 +625,9 @@ the `coverage_dropped` event on one that succeeds, or from `can_deposit()`.
 The vault has an admin, set in the constructor, who configures the coverage
 fee. `set_fee(fee_bps, recipient)` stores the fee in basis points and the
 address that receives it; `MAX_FEE_BPS = 1_000` (10%) is the ceiling, and a
-larger value fails with `InvalidFee`. Both values are stored together, so a
-vault with `fee_bps == 0` takes no fee and has no recipient. `fee_bps()` and
+larger value fails with `InvalidFee`. Both values are stored together. A
+vault that never called `set_fee` takes no fee and has no recipient; a rate
+of `0` takes no fee and leaves the last recipient stored. `fee_bps()` and
 `fee_recipient()` are public views.
 
 On a successful `deposit`, the vault takes

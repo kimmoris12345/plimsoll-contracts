@@ -7,8 +7,8 @@ use reporter_registry::{ReporterRegistry, ReporterRegistryClient};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
     token::{StellarAssetClient, TokenClient},
-    xdr::{ContractEvent, ContractEventBody},
-    Address, BytesN, Env, IntoVal, Map, String, Symbol, TryFromVal, Val, Vec,
+    xdr::{ContractEvent, ContractEventBody, ScErrorCode, ScErrorType},
+    Address, BytesN, Env, Error, IntoVal, Map, String, Symbol, TryFromVal, Val, Vec,
 };
 
 const T0: u64 = 1_700_000_000;
@@ -55,7 +55,14 @@ fn setup() -> Fixture {
 
     let vault_id = env.register(
         CoveredVault,
-        (ledger_id, sac.clone(), 10_000u32, DAY, Tier::IssuerSigned),
+        (
+            admin.clone(),
+            ledger_id,
+            sac.clone(),
+            10_000u32,
+            DAY,
+            Tier::IssuerSigned,
+        ),
     );
     let vault = CoveredVaultClient::new(&env, &vault_id);
 
@@ -168,6 +175,7 @@ fn zero_amounts_rejected() {
 fn config_round_trips() {
     let f = setup();
     let cfg = f.vault.config();
+    assert_eq!(cfg.admin, f.vault.admin());
     assert_eq!(cfg.asset, f.sac);
     assert_eq!(cfg.min_bps, 10_000);
     assert_eq!(cfg.max_age, DAY);
@@ -219,7 +227,14 @@ fn deposit_emits_coverage_dropped_when_post_deposit_coverage_is_false() {
     let ledger = env.register(FlakyLedger, ());
     let vault_id = env.register(
         CoveredVault,
-        (ledger, sac.clone(), 10_000u32, DAY, Tier::IssuerSigned),
+        (
+            Address::generate(&env),
+            ledger,
+            sac.clone(),
+            10_000u32,
+            DAY,
+            Tier::IssuerSigned,
+        ),
     );
     let vault = CoveredVaultClient::new(&env, &vault_id);
     let user = Address::generate(&env);
@@ -372,4 +387,134 @@ fn deposit_propagates_a_paused_ledger() {
         f.vault.try_deposit(&f.user, &UNIT),
         Err(Ok(LedgerError::Paused.into()))
     );
+}
+
+// ---- fee on coverage (#253) ----------------------------------------------
+
+#[test]
+fn fee_defaults_to_zero_and_no_recipient() {
+    let f = setup();
+    assert_eq!(f.vault.fee_bps(), 0);
+    assert_eq!(f.vault.fee_recipient(), None);
+}
+
+#[test]
+fn set_fee_stores_the_rate_and_recipient() {
+    let f = setup();
+    let treasury = Address::generate(&f.env);
+
+    f.vault.set_fee(&250, &treasury);
+
+    assert_eq!(f.vault.fee_bps(), 250);
+    assert_eq!(f.vault.fee_recipient(), Some(treasury));
+}
+
+#[test]
+fn set_fee_rejects_more_than_the_ceiling() {
+    let f = setup();
+    let res = f.vault.try_set_fee(&1_001, &Address::generate(&f.env));
+    assert_eq!(res, Err(Ok(VaultError::InvalidFee.into())));
+}
+
+#[test]
+fn set_fee_requires_the_admin() {
+    let f = setup();
+    f.env.mock_auths(&[]);
+    assert_eq!(
+        f.vault.try_set_fee(&250, &Address::generate(&f.env)),
+        Err(Ok(Error::from_type_and_code(
+            ScErrorType::Context,
+            ScErrorCode::InvalidAction
+        )))
+    );
+}
+
+#[test]
+fn fee_is_taken_from_the_deposit_and_paid_to_the_recipient() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    let treasury = Address::generate(&f.env);
+    f.vault.set_fee(&250, &treasury);
+    let fee = 100 * UNIT * 250 / 10_000;
+    let net = 100 * UNIT - fee;
+
+    let bal = f.vault.deposit(&f.user, &(100 * UNIT));
+
+    assert_eq!(bal, net);
+    assert_eq!(f.vault.balance(&f.user), net);
+    assert_eq!(f.token.balance(&f.vault.address), net);
+    assert_eq!(f.token.balance(&treasury), fee);
+    // The gross amount still left the depositor.
+    assert_eq!(f.token.balance(&f.user), 900 * UNIT);
+}
+
+#[test]
+fn fee_charged_event_names_the_recipient_and_the_net() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    let treasury = Address::generate(&f.env);
+    f.vault.set_fee(&250, &treasury);
+    let fee = 100 * UNIT * 250 / 10_000;
+    let net = 100 * UNIT - fee;
+
+    f.vault.deposit(&f.user, &(100 * UNIT));
+
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    let events = events.events();
+    let (topics, data) = decode_event(&f.env, events.last().unwrap());
+    let expected: Vec<Val> =
+        (Symbol::new(&f.env, "fee_charged"), f.user.clone(), treasury).into_val(&f.env);
+    assert_eq!(topics, expected);
+    let data = Map::<Symbol, Val>::try_from_val(&f.env, &data).unwrap();
+    assert_eq!(
+        i128::try_from_val(&f.env, &data.get(Symbol::new(&f.env, "fee")).unwrap()).unwrap(),
+        fee
+    );
+    assert_eq!(
+        i128::try_from_val(&f.env, &data.get(Symbol::new(&f.env, "net")).unwrap()).unwrap(),
+        net
+    );
+}
+
+#[test]
+fn a_fee_that_rounds_down_to_zero_is_not_charged() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    let treasury = Address::generate(&f.env);
+    f.vault.set_fee(&1, &treasury);
+
+    // 9 stroops at 1 bps rounds down to no fee.
+    assert_eq!(f.vault.deposit(&f.user, &9), 9);
+    assert_eq!(f.token.balance(&treasury), 0);
+    assert_eq!(f.token.balance(&f.vault.address), 9);
+}
+
+#[test]
+fn a_zero_fee_deposit_emits_only_deposited() {
+    let f = setup();
+    report(&f, 1_000 * UNIT, 1_000 * UNIT);
+    let treasury = Address::generate(&f.env);
+    f.vault.set_fee(&0, &treasury);
+
+    assert_eq!(f.vault.deposit(&f.user, &(40 * UNIT)), 40 * UNIT);
+
+    let events = f.env.events().all().filter_by_contract(&f.vault.address);
+    let events = events.events();
+    assert_eq!(events.len(), 1);
+    let (topics, _) = decode_event(&f.env, events.last().unwrap());
+    let expected: Vec<Val> = (Symbol::new(&f.env, "deposited"), f.user.clone()).into_val(&f.env);
+    assert_eq!(topics, expected);
+}
+
+#[test]
+fn a_refused_deposit_charges_no_fee() {
+    let f = setup();
+    let treasury = Address::generate(&f.env);
+    f.vault.set_fee(&250, &treasury);
+
+    let res = f.vault.try_deposit(&f.user, &(100 * UNIT));
+
+    assert_eq!(res, Err(Ok(VaultError::NotCovered.into())));
+    assert_eq!(f.token.balance(&treasury), 0);
+    assert_eq!(f.token.balance(&f.user), 1_000 * UNIT);
 }
