@@ -20,6 +20,8 @@ is circulating is backed, according to whom, and how recently?*
   transcriber who copied a figure from a published report.
 - Any contract can ask `is_covered(asset, min_bps, max_age, min_tier)` and get
   a yes or no, then refuse the asset when the answer is no.
+- An asset carries an optional category tag, and an admin can register one
+  hook contract that the ledger notifies after every coverage write.
 
 ## Contracts and dependency order
 
@@ -45,6 +47,7 @@ it exists to show the integration in about 100 lines.
 | --- | --- | --- |
 | `Role` | `u32` enum | `Auditor = 1`, `Transcriber = 2`, `SupplyPoster = 3` |
 | `Tier` | `u32` enum | `Transcribed = 1`, `IssuerSigned = 2`, `AuditorSigned = 3` (ordered: higher is stronger) |
+| `AssetTag` | `u32` enum | `Stablecoin = 1`, `Commodity = 2`, `Fiat = 3`, `Crypto = 4`, `Other = 5` |
 | `ReporterInfo` | struct | `role: Role`, `name: String`, `added_at: u64` |
 | `ReporterMetadata` | struct | `name: Option<Symbol>`, `website_uri: Option<String>`, `contact_hash: Option<Bytes>` |
 | `AssetRecord` | struct | `sac: Address`, `code: String`, `issuer: Address`, `listed_at: u64` |
@@ -132,6 +135,7 @@ All three contracts use the same TTL policy, defined in `plimsoll-types`:
 | `Metadata(Address)` (persistent) | `update_reporter_metadata` (write), `get_reporter_metadata` (read) |
 | `DisplayName(Address)` (persistent) | `set_reporter_name` (write), `get_reporter_name` (read) |
 | `Stake(Address)` (persistent) | `top_up_stake`, `reduce_stake` (write), `stake_of` (read) |
+| `Banned(Address)` (persistent) | `ban_reporter` (write), `is_banned` (read) |
 
 **coverage-ledger**
 
@@ -143,12 +147,15 @@ All three contracts use the same TTL policy, defined in `plimsoll-types`:
 | `NativeSupply(Address)` (persistent) | `enable_native_supply` (write), `native_supply_token`, `coverage`, `is_covered`, `coverage_status` (read) |
 | `Report(Address, Tier)` (persistent) | `post_reserve` (write), `get_report`, `get_reports`, `coverage`, `is_covered`, `coverage_status` (read) |
 | `Assets` (persistent) | `list_asset` (write), `asset_reporter_pairs` (read) |
+| `AssetTag(Address)` (persistent) | `set_asset_tag` (write), `get_asset_tag` (read) |
+| `CoverageHook` (persistent) | `set_coverage_hook` (write), `coverage_hook`, `post_supply`, `post_reserve`, `retract_reserve` (read) |
 
 **covered-vault**
 
 | Entry | Extended by |
 | --- | --- |
-| `Config` (instance) | `__constructor`, `deposit`, `withdraw` |
+| `Config` (instance) | `__constructor`, `deposit`, `withdraw`, `set_fee` |
+| `FeeBps`, `FeeRecipient` (instance) | `set_fee` (write), `deposit`, `fee_bps`, `fee_recipient` (read) |
 | `Balance(Address)` (persistent) | `deposit` (write), `withdraw` (write), `balance` (read) |
 
 ### Archival behaviour
@@ -197,6 +204,7 @@ Decides who may speak. Holds no money.
 | `Metadata(Address)` | persistent, TTL extended on write and read | `ReporterMetadata` |
 | `DisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` |
 | `Stake(Address)` | persistent, TTL extended on write and read | `i128` |
+| `Banned(Address)` | persistent, TTL extended on write and read | `bool` (recorded; absent means not banned) |
 | `PendingUpgrade` | instance | `PendingUpgrade` |
 
 **Functions**
@@ -205,8 +213,10 @@ Decides who may speak. Holds no money.
 | --- | --- | --- | --- | --- |
 | `__constructor(admin: Address)` | — | — | — | — |
 | `admin()` | — | `Address` | — | — |
-| `set_reporter(reporter: Address, role: Role, name: String)` | admin | `()` | `InvalidName` (len 0 or > 64) | `reporter_set {reporter} role, name` |
+| `set_reporter(reporter: Address, role: Role, name: String)` | admin | `()` | `InvalidName` (len 0 or > 64), `ReporterBanned` | `reporter_set {reporter} role, name` |
 | `revoke(reporter: Address)` | admin | `()` | `ReporterNotFound` | `stake_changed {reporter} old_stake, new_stake` (if stake > 0), `reporter_revoked {reporter}` |
+| `ban_reporter(reporter: Address)` | admin | `()` | — | `stake_changed` / `reporter_revoked` (when registered), `reporter_banned {reporter}` |
+| `is_banned(reporter: Address)` | — | `bool` | — | — |
 | `top_up_stake(reporter: Address, amount: i128)` | admin | `i128` (new stake) | `ReporterNotFound`, `InvalidStakeAmount` | `stake_changed {reporter} old_stake, new_stake` |
 | `reduce_stake(reporter: Address, amount: i128)` | admin | `i128` (new stake) | `ReporterNotFound`, `InvalidStakeAmount`, `InsufficientStake` | `stake_changed {reporter} old_stake, new_stake` |
 | `stake_of(reporter: Address)` | — | `i128` | — | — |
@@ -223,7 +233,20 @@ Decides who may speak. Holds no money.
 | `pending_upgrade()` | — | `Option<PendingUpgrade>` | — | — |
 
 Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
-`InvalidMetadata = 5`, `InvalidStakeAmount = 6`, `InsufficientStake = 7`.
+`InvalidMetadata = 5`, `InvalidStakeAmount = 6`, `InsufficientStake = 7`,
+`ReporterBanned = 8`.
+
+A banned reporter is blocked from every registration path for good: there is
+no `unban`. `ban_reporter` records `Banned(Address)` and, when the address is
+registered, removes the registration exactly as `revoke` does (entry, metadata,
+display name and stake, with the same events). `set_reporter` refuses a banned
+address with `ReporterBanned` after the name check; `batch_register` refuses
+if any entry names a banned address, and because it validates every entry
+before writing, no entry in that batch is applied. Banning an address that was
+never registered is allowed and idempotent, so an admin can block a known bad
+actor before it tries to join. `is_banned` is a public view; a ban entry
+follows the persistent TTL policy, so it is restored rather than forgotten if
+archived.
 
 Reporter metadata is optional and lives under its own `Metadata(Address)` key,
 not in `ReporterInfo`. A reporter registered before metadata existed therefore
@@ -268,6 +291,8 @@ Records what was said, and answers coverage questions.
 | `Assets` | persistent | `Vec<Address>`: every listed asset, in listing order. The `asset_reporter_pairs` index |
 | `Report(Address, Tier)` | persistent | `ReserveReport`: the v0.1 layout (one per tier). Read until migrated, never written; see [Upgrading a v0.1 deployment](#upgrading-a-v01-deployment) |
 | `Alias(Address)` | persistent | `Address`: maps a deprecated asset SAC to its successor SAC |
+| `AssetTag(Address)` | persistent | `AssetTag`: the asset's category label; absent means untagged |
+| `CoverageHook` | persistent | `Address`: the contract notified after every coverage write |
 
 Every reporter keeps their own figure. Two auditors' reports coexist, and a
 transcriber who posts a later `as_of` adds a fresher figure without erasing
@@ -326,6 +351,10 @@ data layouts, with real testnet examples, are in [EVENTS.md](EVENTS.md).
 | `native_supply_token(sac)` | — | `Option<Address>` | — | — |
 | `alias_asset(old: Address, new: Address)` | admin | `()` | `AssetNotListed` (either SAC unlisted), `SelfAlias` | `asset_aliased {old, new}` |
 | `get_alias(asset: Address)` | — | `Option<Address>` | — | — |
+| `set_asset_tag(sac: Address, tag: AssetTag)` | admin | `()` | `AssetNotListed` | `asset_tagged {sac} tag` |
+| `get_asset_tag(sac: Address)` | — | `Option<AssetTag>` | — | — |
+| `set_coverage_hook(hook: Option<Address>)` | admin | `()` | — | `coverage_hook_set hook` |
+| `coverage_hook()` | — | `Option<Address>` | — | — |
 | `registry()` / `admin()` | — | `Address` | — | — |
 | `transfer_admin(new_admin)` | admin and new_admin | `()` | — | `admin_transferred` |
 | `propose_upgrade(wasm_hash: BytesN<32>)` | admin | `()` | — | `upgrade_proposed {wasm_hash} executable_at_ledger` |
@@ -412,6 +441,20 @@ Rules:
   `old`).
 - `get_alias(asset)` returns the successor address if one has been registered,
   or `None`.
+- `set_asset_tag` labels a listed asset with an `AssetTag` (stablecoin,
+  commodity, fiat, crypto, other). It is admin-gated, requires the asset to be
+  listed (`AssetNotListed`), and replaces any previous tag. `get_asset_tag`
+  returns `None` for an untagged asset. Tags are metadata only: they never
+  change coverage, listing or any gate. An asset listed before the tag system
+  existed is simply untagged.
+- `set_coverage_hook` registers the one contract the ledger notifies after a
+  successful `post_supply`, `post_reserve` or `retract_reserve`, with
+  `coverage_changed(asset)`. Passing `None` removes it. The hook is notified
+  after the state change and the contract's own event, with a best-effort
+  call: if the hook traps or fails, the error is ignored and the post still
+  succeeds. The hook can call `is_covered` or `coverage_status` itself with its
+  own thresholds. A hook call cannot change the figures the transaction
+  wrote. `coverage_hook` returns the registered address, or `None`.
 
 Errors (`LedgerError`): `NotAStellarAsset = 1`, `AlreadyListed = 2`,
 `AssetNotListed = 3`, `NotSupplyPoster = 4`, `NotReporter = 5`,
@@ -540,12 +583,20 @@ covered. Withdrawals are never blocked.
 
 | Function | Auth | Returns | Errors | Event |
 | --- | --- | --- | --- | --- |
-| `__constructor(ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier)` | — | — | — | — |
-| `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered` | `deposited {from} amount`, `coverage_dropped {asset}` |
+| `__constructor(admin: Address, ledger: Address, asset: Address, min_bps: u32, max_age: u64, min_tier: Tier)` | — | — | — | — |
+| `set_fee(fee_bps: u32, recipient: Address)` | admin | `()` | `InvalidFee` | `fee_set {recipient} fee_bps` |
+| `fee_bps()` | — | `u32` | — | — |
+| `fee_recipient()` | — | `Option<Address>` | — | — |
+| `admin()` | — | `Address` | — | — |
+| `deposit(from: Address, amount: i128)` | from | `i128` new balance | `InvalidAmount`, `NotCovered` | `deposited {from} amount`, `fee_charged {from, recipient} fee, net`, `coverage_dropped {asset}` |
 | `withdraw(to: Address, amount: i128)` | to | `i128` new balance | `InvalidAmount`, `InsufficientBalance` | `withdrawn {to} amount` |
 | `balance(of: Address)` | — | `i128` | — | — |
 | `config()` | — | `VaultConfig` | — | — |
 | `can_deposit()` | — | `bool` | — | — |
+
+`VaultConfig` carries the immutable deposit policy plus the vault admin:
+`admin: Address`, `ledger: Address`, `asset: Address`, `min_bps: u32`,
+`max_age: u64`, `min_tier: Tier`.
 
 `can_deposit()` makes the same `is_covered(asset, min_bps, max_age,
 min_tier)` call `deposit` makes, with the stored config, and returns its
@@ -571,9 +622,28 @@ transaction back, and a rolled-back transaction keeps no events. A keeper
 therefore cannot learn about a coverage drop from a refused deposit, only from
 the `coverage_dropped` event on one that succeeds, or from `can_deposit()`.
 
+The vault has an admin, set in the constructor, who configures the coverage
+fee. `set_fee(fee_bps, recipient)` stores the fee in basis points and the
+address that receives it; `MAX_FEE_BPS = 1_000` (10%) is the ceiling, and a
+larger value fails with `InvalidFee`. Both values are stored together, so a
+vault with `fee_bps == 0` takes no fee and has no recipient. `fee_bps()` and
+`fee_recipient()` are public views.
+
+On a successful `deposit`, the vault takes
+`fee = amount * fee_bps / 10_000` (rounded down) from the deposited amount and
+sends it from the vault to the recipient in the same transaction. The
+depositor is credited with `amount - fee`, while `deposited {from} amount`
+records the gross amount transferred in, unchanged from before the fee
+existed. When `fee > 0` the vault also publishes
+`fee_charged {from, recipient} fee, net`, where `net = amount - fee`, so an
+indexer can reconcile the two figures without knowing the current rate. A fee
+that rounds down to zero publishes no `fee_charged` event. The coverage gate
+is checked on the gross amount, exactly as before.
+
 Errors (`VaultError`): `InvalidAmount = 1`, `NotCovered = 2`,
-`InsufficientBalance = 3`. Causes and remedies, and the asset-contract errors a
-vault call can surface: [ERRORS.md](ERRORS.md#vaulterror).
+`InsufficientBalance = 3`, `InvalidFee = 4`. Causes and remedies, and the
+asset-contract errors a vault call can surface:
+[ERRORS.md](ERRORS.md#vaulterror).
 
 ## User flow → function map
 

@@ -73,11 +73,11 @@ entries today: every code below is covered.
 | 1 | [`ReporterNotFound`](#1-reporternotfound) | [`NotAStellarAsset`](#1-notastellarasset) | [`InvalidAmount`](#1-invalidamount) |
 | 2 | [`InvalidName`](#2-invalidname) | [`AlreadyListed`](#2-alreadylisted) | [`NotCovered`](#2-notcovered) |
 | 3 | `UpgradeNotProposed` | [`AssetNotListed`](#3-assetnotlisted) | [`InsufficientBalance`](#3-insufficientbalance) |
-| 4 | `UpgradeDelayNotElapsed` | [`NotSupplyPoster`](#4-notsupplyposter) | |
+| 4 | `UpgradeDelayNotElapsed` | [`NotSupplyPoster`](#4-notsupplyposter) | [`InvalidFee`](#4-invalidfee) |
 | 5 | [`InvalidMetadata`](#5-invalidmetadata) | [`NotReporter`](#5-notreporter) | |
 | 6 | [`InvalidStakeAmount`](#6-invalidstakeamount) | [`InvalidAmount`](#6-invalidamount) | |
 | 7 | [`InsufficientStake`](#7-insufficientstake) | [`FutureLedger`](#7-futureledger) | |
-| 8 | | [`StaleLedger`](#8-staleledger) | |
+| 8 | [`ReporterBanned`](#8-reporterbanned) | [`StaleLedger`](#8-staleledger) | |
 | 9 | | [`FutureTimestamp`](#9-futuretimestamp) | |
 | 10 | | [`StaleReport`](#10-stalereport) | |
 | 11 | | [`InvalidUri`](#11-invaliduri) | |
@@ -135,6 +135,16 @@ registered reporter updating their own entry.
 - **Raised by:** `reduce_stake(reporter, amount)`.
 - **Cause:** `amount` exceeds the reporter's currently tracked stake (`stake_of`).
 - **Remedy:** Query `stake_of(reporter)` and reduce by at most that amount.
+
+### 8 `ReporterBanned`
+
+- **Raised by:** `set_reporter(reporter, role, name)`, `batch_register(reporters)`.
+- **Cause:** `reporter` (or one entry in the batch) is on the ban list. A ban
+  is permanent: `ban_reporter` records it and there is no call that removes
+  it.
+- **Remedy:** Nobody can register that address again. Use a different
+  address, and check `is_banned(reporter)` before asking an admin to register
+  one. A batch with one banned entry writes none of its entries.
 
 ## LedgerError
 
@@ -368,6 +378,14 @@ users meet most.
 - **Raised by:** `withdraw`.
 - **Cause:** `amount` is more than the caller's balance in the vault.
 - **Remedy:** Read `balance(of)` and withdraw at most that.
+
+### 4 `InvalidFee`
+
+- **Raised by:** `set_fee(fee_bps, recipient)`.
+- **Cause:** `fee_bps` is greater than `MAX_FEE_BPS = 1_000` (10%). The vault
+  refuses a fee large enough to change what a deposit is really for.
+- **Remedy:** Pass a fee between `0` and `1_000` basis points. `0` turns the
+  fee off.
 
 ## Errors from the asset contract
 

@@ -156,6 +156,30 @@ watcher sees the admin asserting the state either way.
 
 Raised by `unpause()` after the flag is cleared.
 
+### `asset_tagged`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `asset_tagged` | `Symbol` |
+| topic 1 | `sac` | `Address` (contract) |
+| data | `tag` | `AssetTag` (`u32`: `Stablecoin = 1`, `Commodity = 2`, `Fiat = 3`, `Crypto = 4`, `Other = 5`) |
+
+Raised by the admin-only `set_asset_tag` after the label is stored, and again
+when it replaces a previous label. A reader should treat it as an upsert keyed
+on `sac`. No testnet example yet.
+
+### `coverage_hook_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `coverage_hook_set` | `Symbol` |
+| data | `hook` | `Option<Address>` |
+
+Raised by the admin-only `set_coverage_hook`; a `None` value means the hook
+was removed. The hook itself is notified with a separate cross-contract call,
+so its own events are emitted by the hook's contract id, not this one. No
+testnet example yet.
+
 ### `native_supply_enabled`
 
 | | Name | Type |
@@ -247,6 +271,19 @@ entry without a separate event; treat `reporter_revoked` as clearing it.
 | topic 0 | `reporter_revoked` | `Symbol` |
 | topic 1 | `reporter` | `Address` (account) |
 
+### `reporter_banned`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_banned` | `Symbol` |
+| topic 1 | `reporter` | `Address` (account) |
+
+No data map. Raised by `ban_reporter` after the ban is recorded. When the
+banned address was registered, the call also publishes `reporter_revoked`
+(and `stake_changed` to `0` if it held a positive stake) first, exactly as
+`revoke` does. A ban never expires and no call removes it, so treat this as a
+permanent fact keyed on `reporter`. No testnet example yet.
+
 ### `stake_changed`
 
 | | Name | Type |
@@ -324,6 +361,34 @@ A refused deposit publishes nothing at all: the `NotCovered` error rolls the
 transaction back, and a rolled-back transaction keeps no events, so this is
 the only vault event a keeper can learn a drop from. No testnet example: no
 deposit has been made while coverage was failing.
+
+### `fee_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `fee_set` | `Symbol` |
+| topic 1 | `recipient` | `Address` |
+| data | `fee_bps` | `u32` |
+
+Raised by the admin-only `set_fee` when the coverage fee changes. `fee_bps` is
+at most `1_000` (10%). A rate of `0` means the vault takes no fee. No testnet
+example yet.
+
+### `fee_charged`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `fee_charged` | `Symbol` |
+| topic 1 | `from` | `Address` (depositor) |
+| topic 2 | `recipient` | `Address` |
+| data | `fee` | `i128` |
+| data | `net` | `i128` |
+
+Raised by `deposit` when the fee is positive, after `deposited`. `fee` is the
+part of the deposit sent to `recipient`; `net` is the part credited to the
+depositor's vault balance, so `fee + net` equals the `amount` on the
+`deposited` event for the same transaction. No event is raised when the fee
+rounds down to zero. No testnet example yet.
 
 ### `withdrawn`
 
