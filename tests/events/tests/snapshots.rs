@@ -285,6 +285,10 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     f.ledger.list_asset(&f.sac);
     events.extend(take(&f.env, &f.ledger_id));
 
+    f.ledger
+        .set_asset_tag(&f.sac, &plimsoll_types::AssetTag::Stablecoin);
+    events.extend(take(&f.env, &f.ledger_id));
+
     let sequence = f.env.ledger().sequence();
     f.ledger.post_supply(
         &f.poster,
@@ -363,6 +367,7 @@ fn coverage_ledger_event_schema_matches_the_snapshot() {
     let names: std::vec::Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
     for expected in [
         "asset_listed",
+        "asset_tagged",
         "supply_posted",
         "reserve_posted",
         "native_supply_enabled",

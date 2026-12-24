@@ -68,6 +68,22 @@ impl Tier {
     pub const ALL_DESC: [Tier; 3] = [Tier::AuditorSigned, Tier::IssuerSigned, Tier::Transcribed];
 }
 
+/// What kind of value a listed asset represents.
+///
+/// The numbers are stable codes: adding a variant appends, it never
+/// renumbers, so a stored tag keeps its meaning. A tag is a label only; it
+/// never changes coverage, listing or a gate.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum AssetTag {
+    Stablecoin = 1,
+    Commodity = 2,
+    Fiat = 3,
+    Crypto = 4,
+    Other = 5,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReporterInfo {

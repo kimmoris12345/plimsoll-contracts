@@ -2762,3 +2762,63 @@ fn can_post_report_writes_no_storage() {
     f.ledger.get_asset(&f.sac);
     assert!(ttl(&f) > before);
 }
+
+// ---- asset tags (#251) ----------------------------------------------------
+
+#[test]
+fn get_asset_tag_is_none_before_the_first_tag() {
+    let f = listed();
+    assert_eq!(f.ledger.get_asset_tag(&f.sac), None);
+}
+
+#[test]
+fn set_asset_tag_stores_and_replaces_the_label() {
+    let f = listed();
+    f.ledger.set_asset_tag(&f.sac, &AssetTag::Stablecoin);
+    assert_eq!(f.ledger.get_asset_tag(&f.sac), Some(AssetTag::Stablecoin));
+
+    f.ledger.set_asset_tag(&f.sac, &AssetTag::Commodity);
+    assert_eq!(f.ledger.get_asset_tag(&f.sac), Some(AssetTag::Commodity));
+}
+
+#[test]
+fn set_asset_tag_requires_a_listed_asset() {
+    let f = setup();
+    assert_eq!(
+        f.ledger.try_set_asset_tag(&f.sac, &AssetTag::Stablecoin),
+        Err(Ok(LedgerError::AssetNotListed.into()))
+    );
+}
+
+#[test]
+fn set_asset_tag_requires_the_admin() {
+    let f = listed();
+    let stranger = Address::generate(&f.env);
+    authorise_only(
+        &f,
+        &[(
+            &stranger,
+            "set_asset_tag",
+            (f.sac.clone(), AssetTag::Stablecoin).into_val(&f.env),
+        )],
+    );
+    assert_eq!(
+        f.ledger.try_set_asset_tag(&f.sac, &AssetTag::Stablecoin),
+        Err(Ok(auth_failure()))
+    );
+}
+
+#[test]
+fn set_asset_tag_emits_the_sac_and_tag() {
+    let f = listed();
+    f.ledger.set_asset_tag(&f.sac, &AssetTag::Stablecoin);
+
+    let (topics, data) = last_ledger_event(&f);
+    let expected_topics: Vec<Val> =
+        (Symbol::new(&f.env, "asset_tagged"), f.sac.clone()).into_val(&f.env);
+    assert_eq!(topics, expected_topics);
+    assert_eq!(
+        AssetTag::try_from_val(&f.env, &data.get(Symbol::new(&f.env, "tag")).unwrap()).unwrap(),
+        AssetTag::Stablecoin
+    );
+}

@@ -4,7 +4,7 @@
 #![no_std]
 
 use plimsoll_types::{
-    coverage_bps, AssetRecord, Coverage, CoverageStatus, CoveredInfo, PendingUpgrade,
+    coverage_bps, AssetRecord, AssetTag, Coverage, CoverageStatus, CoveredInfo, PendingUpgrade,
     RegistryClient, ReserveReport, Role, StaleInfo, SupplySnapshot, SupplyTokenClient, Tier,
     INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS,
     PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,
@@ -52,6 +52,8 @@ enum DataKey {
     Alias(Address),
     /// Index of all listed asset SACs, in listing order.
     Assets,
+    /// Optional category label for a listed asset.
+    AssetTag(Address),
 }
 
 #[contracterror]
@@ -171,6 +173,14 @@ pub struct UpgradeExecuted {
 pub struct UpgradeCancelled {
     #[topic]
     pub wasm_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetTagged {
+    #[topic]
+    pub sac: Address,
+    pub tag: AssetTag,
 }
 
 #[contractevent]
@@ -800,6 +810,21 @@ impl CoverageLedger {
     /// The registered successor of `asset`, if one exists.
     pub fn get_alias(env: Env, asset: Address) -> Option<Address> {
         read_persistent(&env, &DataKey::Alias(asset))
+    }
+
+    /// Label a listed asset with its category. Admin-gated; replaces any
+    /// previous tag. The tag is metadata and never changes coverage.
+    pub fn set_asset_tag(env: Env, sac: Address, tag: AssetTag) {
+        admin(&env).require_auth();
+        ensure_listed(&env, &sac);
+        write_persistent(&env, &DataKey::AssetTag(sac.clone()), &tag);
+        bump_instance(&env);
+        AssetTagged { sac, tag }.publish(&env);
+    }
+
+    /// The asset's category label, or `None` when it has not been tagged.
+    pub fn get_asset_tag(env: Env, sac: Address) -> Option<AssetTag> {
+        read_persistent(&env, &DataKey::AssetTag(sac))
     }
 
     /// The freshest report at `tier` that still counts.

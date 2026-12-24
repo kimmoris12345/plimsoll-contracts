@@ -13,6 +13,16 @@
       }
     },
     {
+      "name": "asset_tagged",
+      "topics": [
+        "asset_tagged",
+        "<contract>"
+      ],
+      "data": {
+        "tag": 1
+      }
+    },
+    {
       "name": "supply_posted",
       "topics": [
         "supply_posted",
